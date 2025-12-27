@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Gold/Luxury background -->
+  <rect width="64" height="64" fill="#d4af37"/>
+  
+  <!-- Dark background circle -->
+  <circle cx="32" cy="32" r="28" fill="#1a1a2e"/>
+  
+  <!-- B letter for Boutique -->
+  <text x="32" y="42" font-size="36" font-weight="bold" fill="#d4af37" text-anchor="middle" font-family="Arial, sans-serif">B</text>
+</svg>
