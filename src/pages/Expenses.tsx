@@ -309,7 +309,7 @@ export default function Expenses() {
       </div>
 
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="glass-card max-w-md border-gold/20">
+        <DialogContent aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-gold-gradient">
               {editingId ? "Edit Expense" : "Add Expense"}

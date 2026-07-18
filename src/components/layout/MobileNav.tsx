@@ -16,16 +16,19 @@ import {
   LogOut,
   Menu,
   X,
+  Scissors,
 } from "lucide-react";
 
 const navItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
   { icon: Receipt, label: "Bills", path: "/bills" },
   { icon: FileStack, label: "Multi Bill", path: "/multi-bill" },
+  { icon: Scissors, label: "Masters", path: "/masters" },
+
   { icon: Shirt, label: "Dupatta Dying", path: "/dupattas" },
-  { icon: Users, label: "Salaries", path: "/salaries" },
-  { icon: Wallet, label: "Expenses", path: "/expenses" },
+  { icon: Users, label: "Salaries", path: "/salaries" },  { icon: Users, label: "Workers", path: "/workers" },  { icon: Wallet, label: "Expenses", path: "/expenses" },
   { icon: BarChart3, label: "Insights", path: "/insights" },
+  { icon: Users, label: "Customer Records", path: "/customer-records" },
   { icon: Settings, label: "Settings", path: "/settings" },
 ];
 
@@ -39,7 +42,7 @@ export function MobileNav() {
   };
 
   return (
-    <nav className="md:hidden fixed top-0 left-0 right-0 h-20 glass-card border-b border-gold/10 z-40 flex items-center px-4 justify-between overflow-visible">
+    <nav className="md:hidden fixed top-0 left-0 right-0 glass-card border-b border-gold/10 z-40 flex items-center px-4 justify-between overflow-visible" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))', height: 'calc(5rem + env(safe-area-inset-top))' }}>
       {/* Logo */}
       <div className="flex items-center gap-2">
         <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-gold-dark via-gold to-gold-light flex items-center justify-center shadow-glow-gold">
@@ -63,7 +66,7 @@ export function MobileNav() {
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute top-20 left-0 right-0 glass-card border-b border-gold/10 p-4 space-y-2 max-h-[calc(100vh-5rem)] overflow-y-auto bg-background/95 backdrop-blur-md">
+        <div className="absolute left-0 right-0 glass-card border-b border-gold/10 p-4 space-y-2 max-h-[calc(100vh-5rem)] overflow-y-auto bg-background/95 backdrop-blur-md" style={{ top: 'calc(5rem + env(safe-area-inset-top))' }}>
           {navItems.map((item) => {
             const isActive = location.pathname === item.path;
             const Icon = item.icon;

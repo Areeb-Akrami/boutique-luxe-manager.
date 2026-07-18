@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatCurrency, formatDate, generateOrderNumber, getDaysUntilDelivery, cn } from "@/lib/utils";
-import { Plus, Search, Shirt, User, Calendar, Clock, Pencil, Trash2 } from "lucide-react";
+import { Plus, Search, Shirt, User, Calendar, Clock, Pencil, Trash2, Palette } from "lucide-react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import PhotoUploader from "@/components/ui/PhotoUploader";
 
 interface Dupatta {
   id: string;
@@ -35,6 +36,9 @@ interface Dupatta {
   amount: number;
   payment_mode: string | null;
   notes: string | null;
+  bill_number?: string | null;
+  dying_colour?: string | null;
+  photos?: string[];
 }
 
 export default function Dupattas() {
@@ -54,6 +58,9 @@ export default function Dupattas() {
     amount: 0,
     payment_mode: "cash",
     notes: "",
+    bill_number: "",
+    dying_colour: "",
+    photos: [] as string[],
   });
 
   useEffect(() => {
@@ -72,7 +79,7 @@ export default function Dupattas() {
     if (error) {
       toast.error("Failed to load orders");
     } else {
-      setDupattas(data || []);
+      setDupattas((data as any) || []);
     }
     setLoading(false);
   };
@@ -86,6 +93,9 @@ export default function Dupattas() {
       amount: 0,
       payment_mode: "cash",
       notes: "",
+      bill_number: "",
+      dying_colour: "",
+      photos: [],
     });
     setEditingId(null);
   };
@@ -97,13 +107,16 @@ export default function Dupattas() {
 
   const openEdit = (dupatta: Dupatta) => {
     setFormData({
-      customer_name: dupatta.customer_name,
+      customer_name: dupatta.customer_name || "",
       customer_phone: dupatta.customer_phone || "",
       delivery_date: dupatta.delivery_date || "",
       status: dupatta.status,
       amount: dupatta.amount,
       payment_mode: dupatta.payment_mode || "cash",
       notes: dupatta.notes || "",
+      bill_number: dupatta.bill_number || "",
+      dying_colour: dupatta.dying_colour || "",
+      photos: dupatta.photos || [],
     });
     setEditingId(dupatta.id);
     setIsDialogOpen(true);
@@ -111,26 +124,30 @@ export default function Dupattas() {
 
   const handleSave = async () => {
     if (!user) return;
-    if (!formData.customer_name.trim()) {
-      toast.error("Customer name is required");
-      return;
-    }
+
+    // Customer name is optional now
+    // if (!formData.customer_name.trim()) ...
 
     setSaving(true);
 
     try {
+      const payload = {
+        customer_name: formData.customer_name.trim() || null,
+        customer_phone: formData.customer_phone.trim() || null,
+        delivery_date: formData.delivery_date || null,
+        status: formData.status,
+        amount: formData.amount,
+        payment_mode: formData.payment_mode,
+        notes: formData.notes.trim() || null,
+        bill_number: formData.bill_number.trim() || null,
+        dying_colour: formData.dying_colour.trim() || null,
+        photos: formData.photos,
+      };
+
       if (editingId) {
         const { error } = await supabase
           .from("dupattas")
-          .update({
-            customer_name: formData.customer_name.trim(),
-            customer_phone: formData.customer_phone.trim() || null,
-            delivery_date: formData.delivery_date || null,
-            status: formData.status,
-            amount: formData.amount,
-            payment_mode: formData.payment_mode,
-            notes: formData.notes.trim() || null,
-          })
+          .update(payload)
           .eq("id", editingId);
 
         if (error) throw error;
@@ -140,14 +157,8 @@ export default function Dupattas() {
         const { error } = await supabase.from("dupattas").insert({
           user_id: user.id,
           order_number: orderNumber,
-          customer_name: formData.customer_name.trim(),
-          customer_phone: formData.customer_phone.trim() || null,
           order_date: new Date().toISOString().split("T")[0],
-          delivery_date: formData.delivery_date || null,
-          status: formData.status,
-          amount: formData.amount,
-          payment_mode: formData.payment_mode,
-          notes: formData.notes.trim() || null,
+          ...payload
         });
 
         if (error) throw error;
@@ -178,8 +189,9 @@ export default function Dupattas() {
     const query = searchQuery.toLowerCase();
     return (
       d.order_number.toLowerCase().includes(query) ||
-      d.customer_name.toLowerCase().includes(query) ||
-      (d.customer_phone && d.customer_phone.includes(query))
+      (d.customer_name && d.customer_name.toLowerCase().includes(query)) ||
+      (d.customer_phone && d.customer_phone.includes(query)) ||
+      (d.bill_number && d.bill_number.toLowerCase().includes(query))
     );
   });
 
@@ -246,29 +258,52 @@ export default function Dupattas() {
             <div className="space-y-3">
               {filteredDupattas.map((dupatta, index) => {
                 const daysUntil = dupatta.delivery_date ? getDaysUntilDelivery(dupatta.delivery_date) : null;
-                
+
                 return (
                   <div
                     key={dupatta.id}
                     className="flex items-center gap-4 p-4 bg-secondary/30 rounded-xl hover:bg-secondary/50 transition-all duration-300 group animate-fade-up opacity-0"
                     style={{ animationDelay: `${index * 0.05}s`, animationFillMode: "forwards" }}
                   >
-                    <div className="w-12 h-12 rounded-xl bg-purple-500/20 flex items-center justify-center text-purple-400">
-                      <Shirt className="w-5 h-5" />
+                    {/* Photo or Icon */}
+                    <div className="w-14 h-14 rounded-xl bg-purple-500/10 flex-shrink-0 flex items-center justify-center text-purple-400 overflow-hidden border border-purple-500/20">
+                      {dupatta.photos && dupatta.photos.length > 0 ? (
+                        <img
+                          src={dupatta.photos[0]}
+                          alt="Dupatta"
+                          className="w-full h-full object-cover"
+                          onClick={() => window.open(dupatta.photos![0], "_blank")}
+                        />
+                      ) : (
+                        <Shirt className="w-6 h-6" />
+                      )}
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex items-center gap-2 mb-1 flex-wrap">
                         <span className="font-semibold text-foreground">{dupatta.order_number}</span>
+                        {dupatta.bill_number && (
+                          <span className="text-xs px-2 py-0.5 bg-secondary rounded text-muted-foreground font-mono">
+                            #{dupatta.bill_number}
+                          </span>
+                        )}
                         <span className={getStatusBadge(dupatta.status)}>
                           {dupatta.status.charAt(0).toUpperCase() + dupatta.status.slice(1)}
                         </span>
                       </div>
-                      <div className="flex items-center gap-4 text-sm text-muted-foreground">
-                        <span className="flex items-center gap-1">
-                          <User className="w-3 h-3" />
-                          {dupatta.customer_name}
-                        </span>
+                      <div className="flex items-center gap-4 text-sm text-muted-foreground flex-wrap">
+                        {dupatta.customer_name && (
+                          <span className="flex items-center gap-1">
+                            <User className="w-3 h-3" />
+                            {dupatta.customer_name}
+                          </span>
+                        )}
+                        {dupatta.dying_colour && (
+                          <span className="flex items-center gap-1">
+                            <Palette className="w-3 h-3" />
+                            {dupatta.dying_colour}
+                          </span>
+                        )}
                         <span className="flex items-center gap-1">
                           <Calendar className="w-3 h-3" />
                           {formatDate(dupatta.order_date)}
@@ -278,40 +313,42 @@ export default function Dupattas() {
 
                     {daysUntil !== null && dupatta.status === "pending" && (
                       <div className={cn(
-                        "px-3 py-1 rounded-full text-xs font-medium",
+                        "hidden sm:flex px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap",
                         daysUntil < 0 ? "bg-red-500/20 text-red-500" :
-                        daysUntil === 0 ? "bg-yellow-500/20 text-yellow-500" :
-                        daysUntil <= 3 ? "bg-orange-500/20 text-orange-500" :
-                        "bg-green-500/20 text-green-500"
+                          daysUntil === 0 ? "bg-yellow-500/20 text-yellow-500" :
+                            daysUntil <= 3 ? "bg-orange-500/20 text-orange-500" :
+                              "bg-green-500/20 text-green-500"
                       )}>
                         <Clock className="w-3 h-3 inline mr-1" />
                         {daysUntil < 0 ? `${Math.abs(daysUntil)}d overdue` :
-                         daysUntil === 0 ? "Due today" :
-                         `${daysUntil}d left`}
+                          daysUntil === 0 ? "Due today" :
+                            `${daysUntil}d left`}
                       </div>
                     )}
 
-                    <div className="text-right">
+                    <div className="text-right whitespace-nowrap">
                       <p className="font-semibold text-foreground">{formatCurrency(dupatta.amount)}</p>
                     </div>
 
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-gold"
-                      onClick={() => openEdit(dupatta)}
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </Button>
+                    <div className="flex items-center">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-gold"
+                        onClick={() => openEdit(dupatta)}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </Button>
 
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:bg-destructive/10"
-                      onClick={() => handleDelete(dupatta.id)}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:bg-destructive/10"
+                        onClick={() => handleDelete(dupatta.id)}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -321,7 +358,7 @@ export default function Dupattas() {
       </div>
 
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="glass-card max-w-md border-gold/20">
+        <DialogContent aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-gold-gradient">
               {editingId ? "Edit Order" : "New Dupatta Order"}
@@ -329,21 +366,31 @@ export default function Dupattas() {
           </DialogHeader>
 
           <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Customer Name *</Label>
-              <Input
-                placeholder="Enter customer name"
-                value={formData.customer_name}
-                onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
-              />
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Customer Name <span className="text-xs text-muted-foreground">(optional)</span></Label>
+                <Input
+                  placeholder="Enter name"
+                  value={formData.customer_name}
+                  onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Phone Number</Label>
+                <Input
+                  placeholder="Enter phone"
+                  value={formData.customer_phone}
+                  onChange={(e) => setFormData({ ...formData, customer_phone: e.target.value })}
+                />
+              </div>
             </div>
 
             <div className="space-y-2">
-              <Label>Phone Number</Label>
+              <Label>Bill Number <span className="text-xs text-muted-foreground">(optional)</span></Label>
               <Input
-                placeholder="Enter phone number"
-                value={formData.customer_phone}
-                onChange={(e) => setFormData({ ...formData, customer_phone: e.target.value })}
+                placeholder="e.g. BL-123"
+                value={formData.bill_number}
+                onChange={(e) => setFormData({ ...formData, bill_number: e.target.value })}
               />
             </div>
 
@@ -385,6 +432,26 @@ export default function Dupattas() {
                 </Select>
               </div>
             )}
+
+            <div className="space-y-2">
+              <Label>Dying Colour</Label>
+              <div className="relative">
+                <Palette className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input
+                  className="pl-9"
+                  placeholder="e.g. Maroon, bottle green..."
+                  value={formData.dying_colour}
+                  onChange={(e) => setFormData({ ...formData, dying_colour: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <PhotoUploader
+              bucket="bill-photos"
+              folderPath="dupattas"
+              existingPhotos={formData.photos}
+              onPhotosChange={(urls) => setFormData(prev => ({ ...prev, photos: urls }))}
+            />
 
             <div className="space-y-2">
               <Label>Notes</Label>

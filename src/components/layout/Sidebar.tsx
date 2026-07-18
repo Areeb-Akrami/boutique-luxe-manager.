@@ -16,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Sparkles,
+  Scissors,
 } from "lucide-react";
 import {
   Tooltip,
@@ -27,10 +28,13 @@ const navItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
   { icon: Receipt, label: "Bills", path: "/bills" },
   { icon: FileStack, label: "Multi Bill", path: "/multi-bill" },
+  { icon: Scissors, label: "Masters", path: "/masters" },
   { icon: Shirt, label: "Dupatta Dying", path: "/dupattas" },
   { icon: Users, label: "Salaries", path: "/salaries" },
+  { icon: Users, label: "Workers", path: "/workers" },
   { icon: Wallet, label: "Expenses", path: "/expenses" },
   { icon: BarChart3, label: "Insights", path: "/insights" },
+  { icon: Users, label: "Customer Records", path: "/customer-records" },
   { icon: Settings, label: "Settings", path: "/settings" },
 ];
 
@@ -90,12 +94,12 @@ export function Sidebar() {
                   {isActive && (
                     <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-8 bg-gold rounded-r-full shadow-glow-gold" />
                   )}
-                  
+
                   <Icon className={cn(
                     "w-5 h-5 flex-shrink-0 transition-all duration-300",
                     isActive && "text-gold"
                   )} />
-                  
+
                   {!collapsed && (
                     <span className="font-medium">{item.label}</span>
                   )}

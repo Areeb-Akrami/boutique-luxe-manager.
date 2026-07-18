@@ -1,27 +1,32 @@
 import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { 
-  formatCurrency, 
-  formatDate, 
-  generateBillNumber,
-  cn 
-} from "@/lib/utils";
-import { 
-  Plus, 
-  Search, 
-  Receipt, 
-  User, 
-  Phone, 
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { formatCurrency, formatDate } from "@/lib/utils";
+import {
+  Plus,
+  Search,
+  Receipt,
+  User,
+  Phone,
   Calendar,
   Trash2,
   Printer,
   Eye,
-  Pencil
+  Pencil,
+  Scissors,
+  Filter,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -30,16 +35,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { InvoicePrint } from "@/components/invoice/InvoicePrint";
 import { useReactToPrint } from "react-to-print";
+import BillFormDialog from "@/components/production/BillFormDialog";
 
 interface Service {
   id?: string;
@@ -58,7 +57,18 @@ interface Bill {
   payment_mode: string | null;
   advance_amount: number;
   total_amount: number;
+  master_id: string | null;
+  stitching_status: string;
+  given_to_customer: boolean;
+  delivered_date: string | null;
+  ready_date: string | null;
+  master_name?: string;
   services?: Service[];
+}
+
+interface Master {
+  id: string;
+  name: string;
 }
 
 interface ShopSettings {
@@ -68,27 +78,18 @@ interface ShopSettings {
   logo_url: string;
 }
 
-const SERVICE_TYPES = [
-  "Stitching",
-  "Dupatta Dying",
-  "Handwork",
-  "Embroidery",
-  "Hanging",
-  "Fabric",
-  "Alteration",
-  "Other"
-];
+const today = new Date().toISOString().split("T")[0];
 
 export default function Bills() {
   const { user } = useAuth();
   const [bills, setBills] = useState<Bill[]>([]);
+  const [masters, setMasters] = useState<Master[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [showBillForm, setShowBillForm] = useState(false);
+  const [editBillId, setEditBillId] = useState<string | null>(null);
   const [isViewOpen, setIsViewOpen] = useState(false);
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
   const [paperSize, setPaperSize] = useState<"A5" | "A4">("A5");
   const [shopSettings, setShopSettings] = useState<ShopSettings>({
     shop_name: "Boutique Manager",
@@ -97,28 +98,66 @@ export default function Bills() {
     logo_url: "",
   });
 
+  // Filters
+  const [showFilters, setShowFilters] = useState(false);
+  const [filterMaster, setFilterMaster] = useState("all");
+  const [filterStitching, setFilterStitching] = useState("all");
+  const [filterDelivery, setFilterDelivery] = useState("");
+  const [filterCollection, setFilterCollection] = useState("all");
+
+  // Pre-apply filter from dashboard card query param
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    const f = searchParams.get("filter");
+    if (!f) return;
+    setShowFilters(true);
+    if (f === "today") {
+      // Due today and still in stitching
+      setFilterDelivery(today);
+      setFilterStitching("In Stitching");
+    } else if (f === "ready") {
+      // Ready for pickup — not yet delivered
+      setFilterStitching("Ready");
+      setFilterCollection("pending");
+    } else if (f === "overdue") {
+      // Overdue: Bills page shows these with 🔴 badge — we filter to In Stitching only; user sees the overdue ones highlighted
+      setFilterStitching("In Stitching");
+      setFilterCollection("pending");
+    } else if (f === "delivered") {
+      // Delivered today — given to customer
+      setFilterCollection("delivered");
+    }
+  }, [searchParams]);
+
   const printRef = useRef<HTMLDivElement>(null);
 
-  const [formData, setFormData] = useState({
-    customer_name: "",
-    customer_phone: "",
-    delivery_date: "",
-    status: "unpaid",
-    payment_mode: "cash",
-    advance_amount: 0,
-  });
-  const [services, setServices] = useState<Service[]>([
-    { service_type: "Stitching", amount: 0 }
-  ]);
-
-  const totalAmount = services.reduce((sum, s) => sum + (s.amount || 0), 0);
-
   useEffect(() => {
-    if (user) {
-      fetchBills();
-      fetchSettings();
-    }
+    if (!user) return;
+    fetchBills();
+    fetchSettings();
+    fetchMasters();
+
+    const channel = supabase
+      .channel("bills-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "bills" },
+        () => fetchBills()
+      )
+      .subscribe();
+
+    return () => { supabase.removeChannel(channel); };
   }, [user]);
+
+  const fetchMasters = async () => {
+    if (!user) return;
+    const { data } = await supabase
+      .from("masters")
+      .select("id, name")
+      .eq("user_id", user.id)
+      .order("name");
+    setMasters(data || []);
+  };
 
   const fetchSettings = async () => {
     if (!user) return;
@@ -127,7 +166,6 @@ export default function Bills() {
       .select("*")
       .eq("user_id", user.id)
       .maybeSingle();
-
     if (data) {
       setShopSettings({
         shop_name: data.shop_name || "Boutique Manager",
@@ -140,26 +178,37 @@ export default function Bills() {
 
   const fetchBills = async () => {
     if (!user) return;
-    
     const { data, error } = await supabase
       .from("bills")
       .select("*")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false });
 
-    if (error) {
-      toast.error("Failed to load bills");
-    } else {
-      setBills(data || []);
+    if (error) { toast.error("Failed to load bills"); }
+    else {
+      // Enrich with master name
+      const { data: masterData } = await supabase
+        .from("masters")
+        .select("id, name")
+        .eq("user_id", user.id);
+
+      const masterMap: Record<string, string> = {};
+      (masterData || []).forEach((m) => { masterMap[m.id] = m.name; });
+
+      setBills(
+        (data || []).map((b) => ({
+          ...b,
+          master_name: b.master_id ? masterMap[b.master_id] : undefined,
+          stitching_status: b.stitching_status || "In Stitching",
+          given_to_customer: b.given_to_customer || false,
+        }))
+      );
     }
     setLoading(false);
   };
 
   const fetchBillServices = async (billId: string) => {
-    const { data } = await supabase
-      .from("services")
-      .select("*")
-      .eq("bill_id", billId);
+    const { data } = await supabase.from("services").select("*").eq("bill_id", billId);
     return data || [];
   };
 
@@ -171,238 +220,186 @@ export default function Bills() {
 
   const getPageStyle = () => {
     if (paperSize === "A4") {
-      return `
-        @page {
-          size: A4 portrait;
-          margin: 0;
-        }
-        @media print {
-          body {
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-        }
-      `;
+      return `@page { size: A4 portrait; margin: 0; } @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`;
     }
-    return `
-      @page {
-        size: A5 landscape;
-        margin: 0;
-      }
-      @media print {
-        body {
-          -webkit-print-color-adjust: exact;
-          print-color-adjust: exact;
-        }
-      }
-    `;
+    return `@page { size: A5 landscape; margin: 0; } @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`;
   };
 
-  const handlePrint = useReactToPrint({
-    contentRef: printRef,
-    pageStyle: getPageStyle(),
-  });
-
-  const resetForm = () => {
-    setFormData({
-      customer_name: "",
-      customer_phone: "",
-      delivery_date: "",
-      status: "unpaid",
-      payment_mode: "cash",
-      advance_amount: 0,
-    });
-    setServices([{ service_type: "Stitching", amount: 0 }]);
-    setEditingId(null);
-  };
-
-  const openCreate = () => {
-    resetForm();
-    setIsDialogOpen(true);
-  };
-
-  const openEdit = async (bill: Bill) => {
-    const billServices = await fetchBillServices(bill.id);
-    setFormData({
-      customer_name: bill.customer_name,
-      customer_phone: bill.customer_phone || "",
-      delivery_date: bill.delivery_date || "",
-      status: bill.status,
-      payment_mode: bill.payment_mode || "cash",
-      advance_amount: bill.advance_amount,
-    });
-    setServices(billServices.length > 0 ? billServices : [{ service_type: "Stitching", amount: 0 }]);
-    setEditingId(bill.id);
-    setIsDialogOpen(true);
-  };
-
-  const addService = () => {
-    setServices([...services, { service_type: "Stitching", amount: 0 }]);
-  };
-
-  const removeService = (index: number) => {
-    if (services.length > 1) {
-      setServices(services.filter((_, i) => i !== index));
-    }
-  };
-
-  const updateService = (index: number, field: keyof Service, value: string | number) => {
-    const updated = [...services];
-    updated[index] = { ...updated[index], [field]: value };
-    setServices(updated);
-  };
-
-  const handleSave = async () => {
-    if (!user) return;
-    if (!formData.customer_name.trim()) {
-      toast.error("Customer name is required");
-      return;
-    }
-
-    setSaving(true);
-
-    try {
-      if (editingId) {
-        // Update bill
-        const { error: billError } = await supabase
-          .from("bills")
-          .update({
-            customer_name: formData.customer_name.trim(),
-            customer_phone: formData.customer_phone.trim() || null,
-            delivery_date: formData.delivery_date || null,
-            status: formData.status,
-            payment_mode: formData.payment_mode,
-            advance_amount: formData.status === "advance" ? formData.advance_amount : 0,
-            total_amount: totalAmount,
-          })
-          .eq("id", editingId);
-
-        if (billError) throw billError;
-
-        // Delete old services and insert new ones
-        await supabase.from("services").delete().eq("bill_id", editingId);
-        
-        const servicesData = services
-          .filter((s) => s.amount > 0)
-          .map((s) => ({
-            user_id: user.id,
-            bill_id: editingId,
-            service_type: s.service_type,
-            amount: s.amount,
-          }));
-
-        if (servicesData.length > 0) {
-          const { error: servicesError } = await supabase.from("services").insert(servicesData);
-          if (servicesError) throw servicesError;
-        }
-
-        toast.success("Bill updated!");
-      } else {
-        // Create bill
-        const billNumber = generateBillNumber();
-        const { data: billData, error: billError } = await supabase
-          .from("bills")
-          .insert({
-            user_id: user.id,
-            bill_number: billNumber,
-            customer_name: formData.customer_name.trim(),
-            customer_phone: formData.customer_phone.trim() || null,
-            date: new Date().toISOString().split("T")[0],
-            delivery_date: formData.delivery_date || null,
-            status: formData.status,
-            payment_mode: formData.payment_mode,
-            advance_amount: formData.status === "advance" ? formData.advance_amount : 0,
-            total_amount: totalAmount,
-          })
-          .select()
-          .single();
-
-        if (billError) throw billError;
-
-        // Create services
-        const servicesData = services
-          .filter((s) => s.amount > 0)
-          .map((s) => ({
-            user_id: user.id,
-            bill_id: billData.id,
-            service_type: s.service_type,
-            amount: s.amount,
-          }));
-
-        if (servicesData.length > 0) {
-          const { error: servicesError } = await supabase.from("services").insert(servicesData);
-          if (servicesError) throw servicesError;
-        }
-
-        toast.success(`Bill ${billNumber} created!`);
-      }
-
-      setIsDialogOpen(false);
-      resetForm();
-      fetchBills();
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save bill");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handlePrint = useReactToPrint({ contentRef: printRef, pageStyle: getPageStyle() });
 
   const handleDelete = async (id: string) => {
     await supabase.from("services").delete().eq("bill_id", id);
     const { error } = await supabase.from("bills").delete().eq("id", id);
-    if (error) {
-      toast.error("Failed to delete");
-    } else {
-      toast.success("Bill deleted");
-      fetchBills();
-    }
+    if (error) toast.error("Failed to delete");
+    else toast.success("Bill deleted");
   };
 
-  const filteredBills = bills.filter((bill) => {
-    const query = searchQuery.toLowerCase();
-    return (
-      bill.bill_number.toLowerCase().includes(query) ||
-      bill.customer_name.toLowerCase().includes(query) ||
-      (bill.customer_phone && bill.customer_phone.includes(query))
-    );
-  });
+  const markReady = async (billId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const { error } = await supabase
+      .from("bills")
+      .update({ stitching_status: "Ready", ready_date: new Date().toISOString() })
+      .eq("id", billId);
+    if (error) toast.error("Failed to update");
+    else toast.success("Marked Ready! 🔵");
+  };
 
-  const getStatusBadge = (status: string) => {
-    const badges: Record<string, string> = {
+  const markDelivered = async (billId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const { error } = await supabase
+      .from("bills")
+      .update({ given_to_customer: true, delivered_date: new Date().toISOString() })
+      .eq("id", billId);
+    if (error) toast.error("Failed to update");
+    else toast.success("Marked Delivered! 🟢");
+  };
+
+  const getStatusBadge = (bill: Bill) => {
+    if (bill.given_to_customer)
+      return <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-green-500/20 text-green-400 border border-green-500/30">🟢 Delivered</span>;
+    const isOverdue = bill.delivery_date && bill.delivery_date < today && bill.stitching_status !== "Ready";
+    if (isOverdue)
+      return <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-500/20 text-red-400 border border-red-500/30">🔴 Overdue</span>;
+    if (bill.stitching_status === "Ready")
+      return <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-blue-500/20 text-blue-400 border border-blue-500/30">🔵 Ready</span>;
+    return <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-yellow-500/20 text-yellow-400 border border-yellow-500/30">🟡 Stitching</span>;
+  };
+
+  const getPaymentBadge = (status: string) => {
+    const map: Record<string, string> = {
       paid: "badge-paid",
       unpaid: "badge-unpaid",
       advance: "badge-advance",
     };
-    return badges[status] || "badge-unpaid";
+    return map[status] || "badge-unpaid";
+  };
+
+  const filteredBills = bills.filter((bill) => {
+    const q = searchQuery.toLowerCase();
+    const matchSearch =
+      (bill.bill_number || "").toLowerCase().includes(q) ||
+      (bill.customer_name || "").toLowerCase().includes(q) ||
+      (bill.customer_phone && bill.customer_phone.includes(q)) ||
+      (bill.master_name && bill.master_name.toLowerCase().includes(q));
+
+    const matchMaster = filterMaster === "all" || bill.master_id === filterMaster;
+    const matchStitching = filterStitching === "all" || bill.stitching_status === filterStitching;
+    const matchDelivery = !filterDelivery || bill.delivery_date === filterDelivery;
+    const matchCollection =
+      filterCollection === "all" ||
+      (filterCollection === "delivered" && bill.given_to_customer) ||
+      (filterCollection === "pending" && !bill.given_to_customer);
+
+    return matchSearch && matchMaster && matchStitching && matchDelivery && matchCollection;
+  });
+
+  const hasActiveFilters =
+    filterMaster !== "all" ||
+    filterStitching !== "all" ||
+    filterDelivery !== "" ||
+    filterCollection !== "all";
+
+  const clearFilters = () => {
+    setFilterMaster("all");
+    setFilterStitching("all");
+    setFilterDelivery("");
+    setFilterCollection("all");
   };
 
   return (
     <MainLayout>
       <div className="max-w-7xl mx-auto space-y-6">
+        {/* Header */}
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="animate-fade-up">
             <h1 className="text-3xl font-bold text-foreground mb-1">Bills</h1>
-            <p className="text-muted-foreground">Manage your customer bills and invoices</p>
+            <p className="text-muted-foreground">Manage customer bills and production tracking</p>
           </div>
-
-          <Button variant="gold" size="lg" className="animate-fade-up" onClick={openCreate}>
+          <Button
+            variant="gold"
+            size="lg"
+            className="animate-fade-up"
+            onClick={() => { setEditBillId(null); setShowBillForm(true); }}
+          >
             <Plus className="w-5 h-5" />
             Create New Bill
           </Button>
         </div>
 
-        <div className="glass-card rounded-xl p-4 animate-fade-up">
-          <div className="relative">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-            <Input
-              placeholder="Search by bill number, customer name, or phone..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-12"
-            />
+        {/* Search + Filter Row */}
+        <div className="glass-card rounded-xl p-4 animate-fade-up space-y-3">
+          <div className="flex items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
+              <Input
+                placeholder="Search by bill number, customer, phone, or master..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-12"
+              />
+            </div>
+            <Button
+              variant={hasActiveFilters ? "gold" : "outline"}
+              size="icon"
+              onClick={() => setShowFilters(!showFilters)}
+            >
+              <Filter className="w-4 h-4" />
+            </Button>
+            {hasActiveFilters && (
+              <Button variant="ghost" size="icon" onClick={clearFilters} className="text-muted-foreground hover:text-foreground">
+                <X className="w-4 h-4" />
+              </Button>
+            )}
           </div>
+
+          {showFilters && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-gold/10 animate-fade-in">
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Master</p>
+                <Select value={filterMaster} onValueChange={setFilterMaster}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Masters</SelectItem>
+                    {masters.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Stitching Status</p>
+                <Select value={filterStitching} onValueChange={setFilterStitching}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="In Stitching">In Stitching</SelectItem>
+                    <SelectItem value="Ready">Ready</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Delivery Date</p>
+                <Input
+                  type="date"
+                  className="h-9"
+                  value={filterDelivery}
+                  onChange={(e) => setFilterDelivery(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Collection</p>
+                <Select value={filterCollection} onValueChange={setFilterCollection}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="pending">Pending Pickup</SelectItem>
+                    <SelectItem value="delivered">Delivered</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          )}
         </div>
 
+        {/* Bills List */}
         <div className="glass-card rounded-2xl p-6 animate-fade-up">
           {loading ? (
             <div className="space-y-4">
@@ -422,12 +419,11 @@ export default function Bills() {
               <Receipt className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
               <p className="text-xl text-foreground mb-2">No bills found</p>
               <p className="text-muted-foreground mb-6">
-                {searchQuery ? "Try a different search term" : "Create your first bill to get started"}
+                {searchQuery || hasActiveFilters ? "Try adjusting your search or filters" : "Create your first bill to get started"}
               </p>
-              {!searchQuery && (
-                <Button variant="gold" onClick={openCreate}>
-                  <Plus className="w-4 h-4" />
-                  Create Bill
+              {!searchQuery && !hasActiveFilters && (
+                <Button variant="gold" onClick={() => { setEditBillId(null); setShowBillForm(true); }}>
+                  <Plus className="w-4 h-4" /> Create Bill
                 </Button>
               )}
             </div>
@@ -437,80 +433,100 @@ export default function Bills() {
                 <div
                   key={bill.id}
                   className="flex items-center gap-4 p-4 bg-secondary/30 rounded-xl hover:bg-secondary/50 transition-all duration-300 cursor-pointer group animate-fade-up opacity-0"
-                  style={{ animationDelay: `${index * 0.05}s`, animationFillMode: "forwards" }}
+                  style={{ animationDelay: `${index * 0.04}s`, animationFillMode: "forwards" }}
                   onClick={() => handleViewBill(bill)}
                 >
-                  <div className="w-12 h-12 rounded-xl bg-gold/20 flex items-center justify-center text-gold">
+                  <div className="w-12 h-12 rounded-xl bg-gold/20 flex items-center justify-center text-gold flex-shrink-0">
                     <Receipt className="w-5 h-5" />
                   </div>
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
                       <span className="font-semibold text-foreground">{bill.bill_number}</span>
-                      <span className={getStatusBadge(bill.status)}>
+                      <span className={getPaymentBadge(bill.status)}>
                         {bill.status.charAt(0).toUpperCase() + bill.status.slice(1)}
                       </span>
+                      {getStatusBadge(bill)}
                     </div>
-                    <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                    <div className="flex items-center gap-3 text-sm text-muted-foreground flex-wrap">
                       <span className="flex items-center gap-1">
-                        <User className="w-3 h-3" />
-                        {bill.customer_name}
+                        <User className="w-3 h-3" /> {bill.customer_name}
                       </span>
                       {bill.customer_phone && (
                         <span className="flex items-center gap-1">
-                          <Phone className="w-3 h-3" />
-                          {bill.customer_phone}
+                          <Phone className="w-3 h-3" /> {bill.customer_phone}
                         </span>
                       )}
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        {formatDate(bill.date)}
-                      </span>
+                      {bill.master_name && (
+                        <span className="flex items-center gap-1 text-gold/80">
+                          <Scissors className="w-3 h-3" /> {bill.master_name}
+                        </span>
+                      )}
+                      {bill.delivery_date && (
+                        <span className={`flex items-center gap-1 ${bill.delivery_date < today && !bill.given_to_customer && bill.stitching_status !== "Ready"
+                          ? "text-red-400"
+                          : ""
+                          }`}>
+                          <Calendar className="w-3 h-3" /> {formatDate(bill.delivery_date)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  <div className="text-right">
+                  <div className="text-right flex-shrink-0">
                     <p className="font-semibold text-foreground">{formatCurrency(bill.total_amount)}</p>
                     {bill.status === "advance" && bill.advance_amount > 0 && (
-                      <p className="text-xs text-gold">Advance: {formatCurrency(bill.advance_amount)}</p>
+                      <p className="text-xs text-gold">Adv: {formatCurrency(bill.advance_amount)}</p>
                     )}
                   </div>
 
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-gold"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openEdit(bill);
-                    }}
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </Button>
-
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-gold"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleViewBill(bill);
-                    }}
-                  >
-                    <Eye className="w-4 h-4" />
-                  </Button>
-
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:bg-destructive/10"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDelete(bill.id);
-                    }}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
+                  {/* Quick Inline Actions */}
+                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
+                    {!bill.given_to_customer && bill.stitching_status !== "Ready" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-blue-400 hover:bg-blue-500/10 text-xs h-8 px-2"
+                        onClick={(e) => markReady(bill.id, e)}
+                      >
+                        Ready
+                      </Button>
+                    )}
+                    {!bill.given_to_customer && bill.stitching_status === "Ready" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-green-400 hover:bg-green-500/10 text-xs h-8 px-2"
+                        onClick={(e) => markDelivered(bill.id, e)}
+                      >
+                        Deliver
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-muted-foreground hover:text-gold h-8 w-8"
+                      onClick={(e) => { e.stopPropagation(); setEditBillId(bill.id); setShowBillForm(true); }}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-muted-foreground hover:text-gold h-8 w-8"
+                      onClick={(e) => { e.stopPropagation(); handleViewBill(bill); }}
+                    >
+                      <Eye className="w-4 h-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-destructive hover:bg-destructive/10 h-8 w-8"
+                      onClick={(e) => { e.stopPropagation(); handleDelete(bill.id); }}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -518,264 +534,69 @@ export default function Bills() {
         </div>
       </div>
 
-      {/* Create/Edit Bill Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="glass-card max-w-2xl max-h-[90vh] overflow-y-auto border-gold/20">
-          <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-gold-gradient">
-              {editingId ? "Edit Bill" : "Create New Bill"}
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="space-y-6 py-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Customer Name *</Label>
-                <Input
-                  placeholder="Enter customer name"
-                  value={formData.customer_name}
-                  onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Phone Number</Label>
-                <Input
-                  placeholder="Enter phone number"
-                  value={formData.customer_phone}
-                  onChange={(e) => setFormData({ ...formData, customer_phone: e.target.value })}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label>Delivery Date</Label>
-                <Input
-                  type="date"
-                  value={formData.delivery_date}
-                  onChange={(e) => setFormData({ ...formData, delivery_date: e.target.value })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Status</Label>
-                <Select
-                  value={formData.status}
-                  onValueChange={(value) => setFormData({ ...formData, status: value })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="unpaid">Unpaid</SelectItem>
-                    <SelectItem value="paid">Paid</SelectItem>
-                    <SelectItem value="advance">Advance</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label>Payment Mode</Label>
-                <Select
-                  value={formData.payment_mode}
-                  onValueChange={(value) => setFormData({ ...formData, payment_mode: value })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="upi">UPI</SelectItem>
-                    <SelectItem value="card">Card</SelectItem>
-                    <SelectItem value="bank">Bank Transfer</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            {formData.status === "advance" && (
-              <div className="space-y-2 animate-fade-in">
-                <Label>Advance Amount</Label>
-                <Input
-                  type="number"
-                  placeholder="Enter advance amount"
-                  value={formData.advance_amount || ""}
-                  onChange={(e) => setFormData({ ...formData, advance_amount: Number(e.target.value) })}
-                />
-              </div>
-            )}
-
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <Label className="text-lg font-semibold">Services</Label>
-                <Button variant="outline" size="sm" onClick={addService}>
-                  <Plus className="w-4 h-4 mr-1" />
-                  Add Service
-                </Button>
-              </div>
-
-              <div className="space-y-3">
-                {services.map((service, index) => (
-                  <div key={index} className="flex items-center gap-3 p-4 bg-secondary/30 rounded-xl animate-fade-in">
-                    <div className="flex-1">
-                      <Select
-                        value={service.service_type}
-                        onValueChange={(value) => updateService(index, "service_type", value)}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {SERVICE_TYPES.map((type) => (
-                            <SelectItem key={type} value={type}>{type}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="w-32">
-                      <Input
-                        type="number"
-                        placeholder="Amount"
-                        value={service.amount || ""}
-                        onChange={(e) => updateService(index, "amount", Number(e.target.value))}
-                      />
-                    </div>
-                    {services.length > 1 && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-destructive hover:bg-destructive/10"
-                        onClick={() => removeService(index)}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between p-4 bg-gold/10 rounded-xl border border-gold/20">
-              <span className="text-lg font-semibold text-foreground">Total Amount</span>
-              <span className="text-2xl font-bold text-gold-gradient">{formatCurrency(totalAmount)}</span>
-            </div>
-
-            <div className="flex gap-3">
-              <Button variant="outline" className="flex-1" onClick={() => setIsDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button variant="gold" className="flex-1" onClick={handleSave} disabled={saving}>
-                {saving ? (
-                  <div className="w-5 h-5 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin" />
-                ) : editingId ? (
-                  "Update Bill"
-                ) : (
-                  <>
-                    <Receipt className="w-4 h-4" />
-                    Create Bill
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Bill Form Dialog */}
+      {showBillForm && (
+        <BillFormDialog
+          open={showBillForm}
+          onClose={() => { setShowBillForm(false); setEditBillId(null); }}
+          onSaved={() => { setShowBillForm(false); setEditBillId(null); }}
+          editBillId={editBillId || undefined}
+        />
+      )}
 
       {/* View Bill Dialog */}
       <Dialog open={isViewOpen} onOpenChange={setIsViewOpen}>
-        <DialogContent className="glass-card max-w-2xl border-gold/20">
-          <DialogHeader>
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader className="px-6 pt-5 pb-3 border-b border-border/50 flex-shrink-0">
             <DialogTitle className="text-xl font-bold text-gold-gradient">
-              Bill Details - {selectedBill?.bill_number}
+              Bill Details – {selectedBill?.bill_number}
             </DialogTitle>
           </DialogHeader>
-
           {selectedBill && (
-            <div className="space-y-6 py-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-sm text-muted-foreground">Customer Name</p>
-                  <p className="font-semibold">{selectedBill.customer_name}</p>
+            <>
+              <div className="overflow-y-auto flex-1 px-6 py-4 space-y-6">
+                <div className="grid grid-cols-2 gap-4">
+                  <div><p className="text-sm text-muted-foreground">Customer</p><p className="font-semibold">{selectedBill.customer_name}</p></div>
+                  <div><p className="text-sm text-muted-foreground">Phone</p><p className="font-semibold">{selectedBill.customer_phone || "N/A"}</p></div>
+                  <div><p className="text-sm text-muted-foreground">Date</p><p className="font-semibold">{formatDate(selectedBill.date)}</p></div>
+                  <div><p className="text-sm text-muted-foreground">Delivery</p><p className="font-semibold">{selectedBill.delivery_date ? formatDate(selectedBill.delivery_date) : "N/A"}</p></div>
+                  <div><p className="text-sm text-muted-foreground">Master</p><p className="font-semibold">{selectedBill.master_name || "Unassigned"}</p></div>
+                  <div><p className="text-sm text-muted-foreground">Status</p>{getStatusBadge(selectedBill)}</div>
                 </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Phone</p>
-                  <p className="font-semibold">{selectedBill.customer_phone || "N/A"}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Date</p>
-                  <p className="font-semibold">{formatDate(selectedBill.date)}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Status</p>
-                  <span className={getStatusBadge(selectedBill.status)}>
-                    {selectedBill.status.charAt(0).toUpperCase() + selectedBill.status.slice(1)}
-                  </span>
-                </div>
-              </div>
 
-              {selectedBill.services && selectedBill.services.length > 0 && (
-                <div className="space-y-3">
-                  <h3 className="font-semibold">Services</h3>
-                  {selectedBill.services.map((service, index) => (
-                    <div key={index} className="flex justify-between p-3 bg-secondary/30 rounded-lg">
-                      <span>{service.service_type}</span>
-                      <span className="font-semibold">{formatCurrency(service.amount)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between p-4 bg-gold/10 rounded-xl border border-gold/20">
-                <span className="text-lg font-semibold">Total Amount</span>
-                <span className="text-2xl font-bold text-gold-gradient">
-                  {formatCurrency(selectedBill.total_amount)}
-                </span>
-              </div>
-
-              {selectedBill.status === "advance" && selectedBill.advance_amount > 0 && (
-                <div className="space-y-2">
-                  <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Advance Paid</span>
-                    <span className="text-green-500">{formatCurrency(selectedBill.advance_amount)}</span>
+                {selectedBill.services && selectedBill.services.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="font-semibold">Services</h3>
+                    {selectedBill.services.map((s, i) => (
+                      <div key={i} className="flex justify-between p-3 bg-secondary/30 rounded-lg">
+                        <span>{s.service_type}</span>
+                        <span className="font-semibold">{formatCurrency(s.amount)}</span>
+                      </div>
+                    ))}
                   </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Balance Due</span>
-                    <span className="text-yellow-500">
-                      {formatCurrency(selectedBill.total_amount - selectedBill.advance_amount)}
-                    </span>
+                )}
+
+                <div className="flex items-center justify-between p-4 bg-gold/10 rounded-xl border border-gold/20">
+                  <span className="text-lg font-semibold">Total Amount</span>
+                  <span className="text-2xl font-bold text-gold-gradient">{formatCurrency(selectedBill.total_amount)}</span>
+                </div>
+
+                <div className="flex items-center gap-4 p-3 bg-secondary/30 rounded-lg">
+                  <span className="text-sm text-muted-foreground">Paper Size:</span>
+                  <div className="flex gap-2">
+                    <Button variant={paperSize === "A5" ? "gold" : "outline"} size="sm" onClick={() => setPaperSize("A5")}>A5 Landscape</Button>
+                    <Button variant={paperSize === "A4" ? "gold" : "outline"} size="sm" onClick={() => setPaperSize("A4")}>A4 Portrait</Button>
                   </div>
                 </div>
-              )}
-
-              {/* Paper Size Selection */}
-              <div className="flex items-center gap-4 p-3 bg-secondary/30 rounded-lg">
-                <span className="text-sm text-muted-foreground">Paper Size:</span>
-                <div className="flex gap-2">
-                  <Button
-                    variant={paperSize === "A5" ? "gold" : "outline"}
-                    size="sm"
-                    onClick={() => setPaperSize("A5")}
-                  >
-                    A5 Landscape
-                  </Button>
-                  <Button
-                    variant={paperSize === "A4" ? "gold" : "outline"}
-                    size="sm"
-                    onClick={() => setPaperSize("A4")}
-                  >
-                    A4 Portrait
-                  </Button>
-                </div>
               </div>
 
-              <div className="flex gap-3">
-                <Button variant="outline" className="flex-1" onClick={() => setIsViewOpen(false)}>
-                  Close
-                </Button>
+              <div className="flex gap-3 px-6 py-4 border-t border-border/50 flex-shrink-0 bg-background/80 backdrop-blur-sm">
+                <Button variant="outline" className="flex-1" onClick={() => setIsViewOpen(false)}>Close</Button>
                 <Button variant="gold" className="flex-1" onClick={() => handlePrint()}>
-                  <Printer className="w-4 h-4" />
-                  Print Invoice
+                  <Printer className="w-4 h-4" /> Print Invoice
                 </Button>
               </div>
-            </div>
+            </>
           )}
         </DialogContent>
       </Dialog>
